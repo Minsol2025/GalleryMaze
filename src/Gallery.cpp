@@ -102,13 +102,93 @@ void door(const Game& game) {
     glPopMatrix();
 }
 
-void hud(const Game& game, int w, int h) {
+// Follow the player along the corridor. Stop before geometry intersects the camera.
+double followDistance(const Game& game, Point forward) {
+    constexpr double clearance = .18;
+    double available = 0;
+    for (int step = 1; step <= 26; ++step) {
+        const double trial = step*.1;
+        const Point camera{game.player.x-forward.x*trial,game.player.z-forward.z*trial};
+        for (double dz : {-clearance, clearance}) {
+            for (double dx : {-clearance, clearance}) {
+                const int col = int(std::floor((camera.x+dx)/Maze::cell));
+                const int row = int(std::floor((camera.z+dz)/Maze::cell));
+                if (game.map.wall(col,row) || (!game.exitOpen() && game.map.rows[row][col]=='E'))
+                    return available;
+            }
+        }
+        for (const auto stand : game.map.pedestals)
+            if (distance(stand,camera)<.45+clearance) return available;
+        available = trial;
+    }
+    return available;
+}
+
+void drawPlayer(Point at, double yaw) {
+    glPushMatrix();
+    glTranslatef(float(at.x),0,float(at.z));
+    glRotatef(float(-yaw),0,1,0);
+    glPushMatrix();
+    glTranslatef(0,.69f,0);
+    glScalef(.25f,.58f,.19f);
+    glColor3f(.12f,.45f,.48f);
+    glutSolidSphere(1,16,12);
+    glPopMatrix();
+    glTranslatef(0,1.27f,0);
+    glColor3f(.69f,.48f,.33f);
+    glutSolidSphere(.17,16,12);
+    glPopMatrix();
+}
+
+void minimap(const Game& game, int w, int h) {
+    const float size = std::min({189.f,w*.30f,h*.40f,w*.5f-210});
+    if (size < 42) return;
+    const float tile = size/Maze::size, x = 28, y = h-28-size;
+    glColor4f(.035f,.05f,.06f,.94f);
+    rect(x-8,y-8,size+16,size+16);
+    for (int row = 0; row < Maze::size; ++row) {
+        for (int col = 0; col < Maze::size; ++col) {
+            if (game.map.wall(col,row)) glColor3f(.13f,.18f,.21f);
+            else glColor3f(.47f,.52f,.53f);
+            rect(x+col*tile,y+row*tile,tile,tile);
+        }
+    }
+    auto mapX = [&](Point p) { return x+float(p.x/Maze::cell)*tile; };
+    auto mapY = [&](Point p) { return y+float(p.z/Maze::cell)*tile; };
+    auto marker = [&](Point p,float scale) {
+        const float radius = tile*scale*.5f;
+        rect(mapX(p)-radius,mapY(p)-radius,2*radius,2*radius);
+    };
+    if (game.exitOpen()) glColor3f(.26f,.94f,.64f);
+    else glColor3f(.99f,.43f,.34f);
+    marker(game.map.exit,.85f);
+    for (std::size_t i = 0; i < game.map.pedestals.size(); ++i) {
+        if (game.lightAge[i] >= 0) glColor3f(.44f,.85f,.66f);
+        else glColor3f(.79f,.65f,.96f);
+        marker(game.map.pedestals[i],.75f);
+    }
+    glColor3f(1,.81f,.32f);
+    for (std::size_t i = 0; i < game.map.shards.size(); ++i)
+        if (!game.collected[i]) marker(game.map.shards[i],.53f);
+    const double radians = game.yaw*3.141592653589793/180;
+    const float fx = float(std::sin(radians)), fy = -float(std::cos(radians));
+    const float px = mapX(game.player), py = mapY(game.player);
+    const float r = std::max(4.f,tile*.8f);
+    glColor3f(.58f,.95f,1);
+    glBegin(GL_TRIANGLES);
+    glVertex2f(px+fx*r,py+fy*r);
+    glVertex2f(px-fx*r*.52f-fy*r*.60f,py-fy*r*.52f+fx*r*.60f);
+    glVertex2f(px-fx*r*.52f+fy*r*.60f,py-fy*r*.52f-fx*r*.60f);
+    glEnd();
+}
+
+void hud(const Game& game, int w, int h, ViewMode view) {
     overlay(w,h);
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
     glColor4f(.035f,.05f,.06f,.91f);
-    rect(20,20,248,106);
-    glColor3f(.79f,.65f,.40f); rect(20,20,3,106);
+    rect(20,20,248,125);
+    glColor3f(.79f,.65f,.40f); rect(20,20,3,125);
     glColor3f(.96f,.92f,.81f);
     label(35,45,"MIDNIGHT PORCELAIN",GLUT_BITMAP_HELVETICA_12);
     label(35,74,"Shards  "+std::to_string(game.inventory)+"     Stands  "+std::to_string(game.filled)+"/4");
@@ -116,9 +196,14 @@ void hud(const Game& game, int w, int h) {
     time << std::fixed << std::setprecision(1) << game.elapsed << " s";
     glColor3f(.73f,.80f,.78f);
     label(35,103,time.str(),GLUT_BITMAP_HELVETICA_12);
-    glColor4f(.92f,.86f,.70f,.65f);
-    rect(w/2.f-6,h/2.f,13,1);
-    rect(w/2.f,h/2.f-6,1,13);
+    label(35,126,view == ViewMode::FirstPerson ? "V: Switch view  |  First person" : "V: Switch view  |  Third person",
+          GLUT_BITMAP_HELVETICA_12);
+    if (game.phase == Game::Phase::Playing) minimap(game,w,h);
+    if (view == ViewMode::FirstPerson) {
+        glColor4f(.92f,.86f,.70f,.65f);
+        rect(w/2.f-6,h/2.f,13,1);
+        rect(w/2.f,h/2.f-6,1,13);
+    }
 
     std::string prompt;
     if (game.usablePedestal() >= 0) prompt = "TAB    Shape pottery";
@@ -157,7 +242,7 @@ void Gallery::initialize() {
 }
 
 void Gallery::draw(const Game& game, const Modeler& modeler, const Mesh& pedestal,
-                   const Mesh& shard, int w, int h) const {
+                   const Mesh& shard, int w, int h, ViewMode view) const {
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_LIGHTING);
     glEnable(GL_NORMALIZE);
@@ -168,7 +253,14 @@ void Gallery::draw(const Game& game, const Modeler& modeler, const Mesh& pedesta
     glLoadIdentity();
     const auto p = game.player;
     const double angle = game.yaw*3.141592653589793/180;
-    gluLookAt(p.x,1.2,p.z,p.x+std::sin(angle),1.2,p.z-std::cos(angle),0,1,0);
+    const Point forward{std::sin(angle),-std::cos(angle)};
+    const double follow = view == ViewMode::ThirdPerson ? followDistance(game,forward) : 0;
+    if (follow >= .55) {
+        gluLookAt(p.x-forward.x*follow,1.55+follow*.14,p.z-forward.z*follow,
+                  p.x+forward.x*1.35,1.1,p.z+forward.z*1.35,0,1,0);
+    } else {
+        gluLookAt(p.x,1.2,p.z,p.x+forward.x,1.2,p.z+forward.z,0,1,0);
+    }
     const float level = game.exitOpen()?.8f:.05f;
     const GLfloat ambient[]{level,level,level,1};
     const GLfloat flashlight[]{.95f,.90f,.76f,1}, exhibit[]{1,.75f,.42f,1};
@@ -224,5 +316,6 @@ void Gallery::draw(const Game& game, const Modeler& modeler, const Mesh& pedesta
                    .3f,float(game.animation*90),false);
     }
     glMaterialfv(GL_FRONT_AND_BACK,GL_EMISSION,off);
-    hud(game,w,h);
+    if (follow >= .55) drawPlayer(p,game.yaw);
+    hud(game,w,h,view);
 }

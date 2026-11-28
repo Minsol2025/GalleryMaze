@@ -37,6 +37,7 @@ std::unique_ptr<Maze> maze;
 std::unique_ptr<Game> game;
 Modeler modeler;
 Gallery gallery;
+ViewMode view = ViewMode::FirstPerson;
 Mesh pedestal, shard;
 int width = 1120, height = 700, lastFrame = 0;
 std::array<bool,256> keys{}, arrows{};
@@ -47,7 +48,7 @@ void display() {
     else glClearColor(.027f,.033f,.04f,1);
     glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT|GL_STENCIL_BUFFER_BIT);
     if (modeler.active()) modeler.draw(width,height,game->animation);
-    else gallery.draw(*game,modeler,pedestal,shard,width,height);
+    else gallery.draw(*game,modeler,pedestal,shard,width,height,view);
     glutSwapBuffers();
 }
 void resize(int w,int h) {
@@ -83,6 +84,10 @@ void down(unsigned char raw,int,int) {
         else if (const int slot = game->usablePedestal(); slot >= 0) modeler.begin(slot);
         keys.fill(false);
         arrows.fill(false);
+        return;
+    }
+    if (key == 'v' && !modeler.active() && game->phase == Game::Phase::Playing) {
+        view = view == ViewMode::FirstPerson ? ViewMode::ThirdPerson : ViewMode::FirstPerson;
         return;
     }
     if (modeler.active()) modeler.key(key);
