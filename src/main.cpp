@@ -2,6 +2,7 @@
 #include "Gallery.hpp"
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <iostream>
 #include <memory>
 #ifdef _WIN32
@@ -37,7 +38,8 @@ std::unique_ptr<Maze> maze;
 std::unique_ptr<Game> game;
 Modeler modeler;
 Gallery gallery;
-ViewMode view = ViewMode::FirstPerson;
+double pitch = 0;
+int lookButtons = 0, lastMouseX = 0, lastMouseY = 0;
 Mesh pedestal, shard;
 int width = 1120, height = 700, lastFrame = 0;
 std::array<bool,256> keys{}, arrows{};
@@ -48,7 +50,7 @@ void display() {
     else glClearColor(.027f,.033f,.04f,1);
     glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT|GL_STENCIL_BUFFER_BIT);
     if (modeler.active()) modeler.draw(width,height,game->animation);
-    else gallery.draw(*game,modeler,pedestal,shard,width,height,view);
+    else gallery.draw(*game,modeler,pedestal,shard,width,height,pitch);
     glutSwapBuffers();
 }
 void resize(int w,int h) {
@@ -80,20 +82,19 @@ void down(unsigned char raw,int,int) {
     keys[key] = true;
     if (key == 27) { glutLeaveMainLoop(); return; }
     if (key == '\t') {
+        lookButtons = 0;
         if (modeler.active()) modeler.cancel();
         else if (const int slot = game->usablePedestal(); slot >= 0) modeler.begin(slot);
         keys.fill(false);
         arrows.fill(false);
         return;
     }
-    if (key == 'v' && !modeler.active() && game->phase == Game::Phase::Playing) {
-        view = view == ViewMode::FirstPerson ? ViewMode::ThirdPerson : ViewMode::FirstPerson;
-        return;
-    }
     if (modeler.active()) modeler.key(key);
     else if (key == '\r' && game->phase != Game::Phase::Playing) {
         modeler = Modeler{};
         game->reset();
+        pitch = 0;
+        lookButtons = 0;
         keys.fill(false);
         arrows.fill(false);
     }
@@ -106,10 +107,32 @@ void specialUp(int key,int,int) {
     if (key >= 0 && key < int(arrows.size())) arrows[key] = false;
 }
 void mouse(int button,int state,int x,int y) {
-    if (modeler.active()) modeler.mouse(button,state,x,y,width,height);
+    if (modeler.active()) {
+        modeler.mouse(button,state,x,y,width,height);
+        return;
+    }
+    const int buttonFlag = button == GLUT_LEFT_BUTTON ? 1 : button == GLUT_MIDDLE_BUTTON ? 2 : 0;
+    if (buttonFlag == 0) return;
+    if (state == GLUT_UP) {
+        lookButtons &= ~buttonFlag;
+    } else if (game->phase == Game::Phase::Playing) {
+        lookButtons |= buttonFlag;
+        lastMouseX = x;
+        lastMouseY = y;
+    }
 }
 void drag(int x,int y) {
-    if (modeler.active()) modeler.drag(x,y,width,height);
+    if (modeler.active()) {
+        modeler.drag(x,y,width,height);
+        return;
+    }
+    if (!lookButtons || game->phase != Game::Phase::Playing) return;
+    constexpr double degreesPerPixel = .23;
+    game->yaw = std::remainder(game->yaw+(x-lastMouseX)*degreesPerPixel,360.0);
+    pitch = std::clamp(pitch-(y-lastMouseY)*degreesPerPixel,-85.0,85.0);
+    lastMouseX = x;
+    lastMouseY = y;
+    glutPostRedisplay();
 }
 }
 
@@ -143,7 +166,11 @@ int main(int argc,char** argv) {
     glutMouseFunc(mouse);
     glutMotionFunc(drag);
     glutVisibilityFunc([](int state) {
-        if (state != GLUT_VISIBLE) { keys.fill(false); arrows.fill(false); }
+        if (state != GLUT_VISIBLE) {
+            keys.fill(false);
+            arrows.fill(false);
+            lookButtons = 0;
+        }
     });
     lastFrame = glutGet(GLUT_ELAPSED_TIME);
     glutTimerFunc(16,tick,0);
